@@ -43,10 +43,10 @@
 github:yfwu2020/dsh-recent-sessions
 
 # 或固定版本
-github:yfwu2020/dsh-recent-sessions#v0.2.0
+github:yfwu2020/dsh-recent-sessions#v0.3.4
 
 # 或直接给安装包地址（从 Releases 下载）
-https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.2.0/yfwu2020-dsh-recent-sessions-0.2.0.tgz
+https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.3.4/yfwu2020-dsh-recent-sessions-0.3.4.tgz
 ```
 
 也可以用 npm 包名：
@@ -92,6 +92,14 @@ bash scripts/build.sh   # host tsc → lib/ + client tsdown → lib/client.js
 实现思路、踩过的坑和排错线索记在 [开发记录](docs/development.md)。
 
 ## 更新记录
+
+### 0.3.4
+
+- **过滤子代理会话**：按宿主的 `origin` 字段识别子代理，同时兼容旧的 `address.kind`，避免子代理占用最近会话名额。
+- **兼容同位置的其他插件**：底部入口纵向排列，避免与用量面板等整行插件互相挤压。
+- **裁剪浮层背后的插件内容**：浮层覆盖到的底部插件内容会被裁掉，未覆盖部分和入口仍可见；裁剪跟随开合动画与高度变化，关闭或卸载时恢复。
+- **保持侧栏原生背景**：macOS、Windows 和网页端正常模式都保持透明，避免叠字和背景色差；找不到工作区容器时保留自带底色的兜底模式。
+- 感谢 [@zhouinfo 在 PR #1 中的问题定位与修复](https://github.com/yfwu2020/dsh-recent-sessions/pull/1)。
 
 ### 0.3.3
 
