@@ -1,0 +1,197 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import net from 'node:net'
+import vm from 'node:vm'
+import ts from 'typescript'
+
+// Run with: node --test tests/footer-cut.browser.test.mjs
+// CHROME_PATH can point to a Chromium executable on any platform.
+const chromePath = process.env.CHROME_PATH ?? [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(existsSync)
+
+test('footer content shares the sidebar material while covered by the float', { timeout: 30_000 }, async (t) => {
+  assert.ok(chromePath, 'Set CHROME_PATH to a Chromium executable')
+  const source = readFileSync(new URL('../src/client/index.ts', import.meta.url), 'utf8')
+  const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true)
+  const controller = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'createFooterCut')
+  assert.ok(controller, 'createFooterCut must clip footer content behind the float')
+  const watcher = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'watchFooterCut')
+  assert.ok(watcher, 'watchFooterCut must follow real transitions and restore styles on cleanup')
+  const code = ts.transpileModule(controller.getText(ast) + '\n' + watcher.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText
+  const vars = {}
+  for (const name of ['ANCHOR_TRIGGER', 'CLIP_BOTTOM_FADE', 'ANCHOR_COL', 'CLIP_HEADROOM', 'SLIDE_EASE', 'SLIDE_OVERSHOOT']) {
+    vars[name] = vm.runInNewContext(source.match(new RegExp('const ' + name + ' = ([^\\n]+)'))[1])
+  }
+  const css = vm.runInNewContext(source.match(/const PANEL_CSS = (`[\s\S]*?`)/)[1], vars)
+  const port = await new Promise((resolve) => {
+    const server = net.createServer()
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port
+      server.close(() => resolve(port))
+    })
+  })
+  const profile = mkdtempSync(join(tmpdir(), 'dsh-footer-test-'))
+  const chrome = spawn(chromePath, ['--headless=new', '--no-sandbox', '--disable-gpu',
+    `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, 'about:blank'], { stdio: 'ignore' })
+  const exited = new Promise((resolve) => chrome.once('exit', resolve))
+  let socket
+  try {
+    let tabs
+    for (let i = 0; i < 80; i++) {
+      try {
+        tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+        break
+      } catch { await new Promise((resolve) => setTimeout(resolve, 100)) }
+    }
+    assert.ok(tabs, 'Chromium must start its debugging endpoint')
+    socket = new WebSocket(tabs.find((tab) => tab.type === 'page').webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
+    let nextId = 0
+    const pending = new Map()
+    socket.onmessage = (event) => {
+      const result = JSON.parse(event.data)
+      const request = pending.get(result.id)
+      if (!request) return
+      pending.delete(result.id)
+      if (result.error) request.reject(new Error(JSON.stringify(result.error)))
+      else request.resolve(result.result)
+    }
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++nextId
+      pending.set(id, { resolve, reject })
+      socket.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async (expression) => {
+      const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails))
+      return result.result.value
+    }
+    const screenshot = async () => {
+      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+      const result = await send('Page.captureScreenshot', { format: 'png' })
+      return Buffer.from(result.data, 'base64')
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 400, height: 480, deviceScaleFactor: 1, mobile: false })
+    const html = `<style>${css}
+      html { background:#d6d6d9; --dsw-specific-sidebar-fill:#f7f8fa }
+      body { margin:0 }
+      .host_footerActions { position:absolute; left:0; top:100px; width:300px; display:block!important }
+      .above { height:50px; background:#e43 }
+      .covered { height:75px; background:#38c }
+      .lower { background:#d95 }
+      .below { height:70px; background:#3a5 }
+      .dsh-rs__trigger { background:#cab; border:0; border-radius:0 }
+      .dsh-rs__float-clip { top:150px; left:0; width:300px; height:150px; mask-image:none }
+      .dsh-rs__float { top:0; height:150px; border:0; border-radius:0; padding:0; box-shadow:none; transition:none!important }
+    </style><div class="host_footerActions"><div class="above"></div>
+      <div class="covered upper"></div><div class="covered lower"></div>
+      <button class="dsh-rs__trigger">最近会话</button><div class="below"></div></div>
+    <div class="dsh-rs__float-clip"><div class="dsh-rs__float" data-surface="none"></div></div>`
+    await evaluate(`document.write(${JSON.stringify(html)}); document.documentElement.dataset.platform='darwin'`)
+    await evaluate(`const FOOTER_ACTIONS_SEL='[class*="footerActions"]'; const EXIT_SLACK_MS=80; ${code};
+      window.cut=createFooterCut(); window.trigger=document.querySelector('.dsh-rs__trigger');
+      window.clip=document.querySelector('.dsh-rs__float-clip'); window.float=document.querySelector('.dsh-rs__float');
+      window.sync=()=>cut.sync(trigger,clip,float); window.footer=trigger.closest(FOOTER_ACTIONS_SEL)`)
+
+    await t.test('covered plugins stop painting; uncovered plugins and the trigger remain visible', async () => {
+      const before = await evaluate('JSON.stringify([footer.getBoundingClientRect(),trigger.getBoundingClientRect()])')
+      await evaluate('sync()')
+      assert.equal(await evaluate('JSON.stringify([footer.getBoundingClientRect(),trigger.getBoundingClientRect()])'), before)
+      const masked = await screenshot()
+      await evaluate(`document.querySelectorAll('.covered').forEach(e=>e.style.visibility='hidden')`)
+      assert.deepEqual(await screenshot(), masked, 'covered pixels must already be absent')
+      await evaluate(`document.querySelectorAll('.covered').forEach(e=>e.style.visibility='')`)
+      for (const selector of ['.above', '.below', '.dsh-rs__trigger']) {
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).style.visibility='hidden'`)
+        assert.notDeepEqual(await screenshot(), masked, `${selector} must remain visible`)
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).style.visibility=''`)
+      }
+      assert.equal(await evaluate(`document.elementFromPoint(100,315)===trigger`), true)
+    })
+
+    await t.test('a moving float clips only its currently visible overlap', async () => {
+      await evaluate(`float.style.transform='translateY(75px)';sync()`)
+      const moving = await screenshot()
+      await evaluate(`document.querySelector('.lower').style.visibility='hidden'`)
+      assert.deepEqual(await screenshot(), moving)
+      await evaluate(`document.querySelector('.lower').style.visibility='';document.querySelector('.upper').style.visibility='hidden'`)
+      assert.notDeepEqual(await screenshot(), moving)
+      await evaluate(`document.querySelector('.upper').style.visibility='';float.style.transform='';sync()`)
+    })
+
+    await t.test('resizing the float and inserting a plugin update the covered interval', async () => {
+      await evaluate(`clip.style.top='225px';clip.style.height='75px';float.style.height='75px';sync()`)
+      const resized = await screenshot()
+      await evaluate(`document.querySelector('.lower').style.visibility='hidden'`)
+      assert.deepEqual(await screenshot(), resized)
+      await evaluate(`document.querySelector('.lower').style.visibility='';document.querySelector('.upper').style.visibility='hidden'`)
+      assert.notDeepEqual(await screenshot(), resized)
+      await evaluate(`document.querySelector('.upper').style.visibility='';clip.style.height='150px';float.style.height='150px';
+        window.added=document.createElement('div');added.style.height='75px';added.style.background='#837';footer.prepend(added);sync()`)
+      const inserted = await screenshot()
+      await evaluate(`document.querySelectorAll('.covered').forEach(e=>e.style.visibility='hidden')`)
+      assert.deepEqual(await screenshot(), inserted)
+      assert.equal(await evaluate('document.elementFromPoint(100,390)===trigger'), true)
+      await evaluate(`document.querySelectorAll('.covered').forEach(e=>e.style.visibility='');added.remove();clip.style.top='150px';sync()`)
+    })
+
+    await t.test('normal surfaces remain transparent on every platform; fallback keeps its background', async () => {
+      for (const platform of ['darwin', 'win32', 'linux', '']) {
+        await evaluate(`document.documentElement.dataset.platform=${JSON.stringify(platform)}`)
+        assert.equal(await evaluate('getComputedStyle(float).backgroundColor'), 'rgba(0, 0, 0, 0)')
+      }
+      await evaluate(`float.dataset.surface='fill'`)
+      assert.notEqual(await evaluate('getComputedStyle(float).backgroundColor'), 'rgba(0, 0, 0, 0)')
+      await evaluate(`float.dataset.surface='none'`)
+    })
+
+    await t.test('real transitions, settled resize observation and cleanup keep the mask in sync', async () => {
+      await evaluate(`cut.reset();float.style.setProperty('transition','transform 160ms linear','important');float.style.transform='translateY(150px)'`)
+      await screenshot()
+      await evaluate(`window.stop=watchFooterCut(trigger,clip,float,{inMs:160,outMs:160});float.style.transform='translateY(0px)'`)
+      await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>{const animation=float.getAnimations()[0];
+        if(!animation)throw new Error('Expected a real transform transition');animation.pause();animation.currentTime=80;resolve()}))`)
+      const moving = await screenshot()
+      await evaluate(`document.querySelector('.lower').style.visibility='hidden'`)
+      assert.deepEqual(await screenshot(), moving, 'the watcher must hide the covered half mid-transition')
+      await evaluate(`document.querySelector('.lower').style.visibility='';document.querySelector('.upper').style.visibility='hidden'`)
+      assert.notDeepEqual(await screenshot(), moving, 'the exposed half must stay visible mid-transition')
+      await evaluate(`document.querySelector('.upper').style.visibility='';float.getAnimations().forEach(a=>a.finish());stop();
+        float.style.setProperty('transition','none','important');window.stop=watchFooterCut(trigger,clip,float,{inMs:0,outMs:0})`)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await evaluate(`clip.style.top='225px';clip.style.height='75px';float.style.height='75px'`)
+      const resized = await screenshot()
+      await evaluate(`document.querySelector('.lower').style.visibility='hidden'`)
+      assert.deepEqual(await screenshot(), resized, 'ResizeObserver must keep working after animation tracking stops')
+      await evaluate(`document.querySelector('.lower').style.visibility='';stop()`)
+      assert.equal(await evaluate('footer.style.maskImage'), '')
+      await evaluate(`clip.style.top='150px';clip.style.height='150px';float.style.height='150px';sync()`)
+    })
+
+    await t.test('close, reparent and missing targets restore the previous mask styles and priorities', async () => {
+      await evaluate(`cut.reset();footer.style.setProperty('mask-image','linear-gradient(red, blue)','important');footer.style.maskSize='80% 90%'`)
+      const original = await evaluate('footer.getAttribute("style")')
+      await evaluate('sync();cut.reset();cut.reset()')
+      assert.equal(await evaluate('footer.getAttribute("style")'), original)
+      await evaluate(`sync();float.style.transform='translateY(300px)';sync()`)
+      assert.equal(await evaluate('footer.getAttribute("style")'), original)
+      await evaluate(`float.style.transform='translateX(400px)';sync()`)
+      assert.equal(await evaluate('footer.getAttribute("style")'), original)
+      await evaluate(`float.style.transform='';sync();window.oldFooter=footer;window.nextFooter=document.createElement('div');nextFooter.className='host_footerActions';nextFooter.innerHTML=footer.innerHTML;footer.replaceWith(nextFooter);footer=nextFooter;trigger=footer.querySelector('button');sync()`)
+      assert.equal(await evaluate('oldFooter.getAttribute("style")'), original)
+      await evaluate('cut.sync(null,clip,float)')
+      assert.equal(await evaluate('footer.style.maskImage'), '')
+    })
+  } finally {
+    socket?.close()
+    chrome.kill()
+    await exited
+    rmSync(profile, { recursive: true, force: true })
+  }
+})
