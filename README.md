@@ -43,10 +43,10 @@
 github:yfwu2020/dsh-recent-sessions
 
 # 或固定版本
-github:yfwu2020/dsh-recent-sessions#v0.3.4
+github:yfwu2020/dsh-recent-sessions#v0.3.5
 
 # 或直接给安装包地址（从 Releases 下载）
-https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.3.4/yfwu2020-dsh-recent-sessions-0.3.4.tgz
+https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.3.5/yfwu2020-dsh-recent-sessions-0.3.5.tgz
 ```
 
 也可以用 npm 包名：
@@ -92,6 +92,11 @@ bash scripts/build.sh   # host tsc → lib/ + client tsdown → lib/client.js
 实现思路、踩过的坑和排错线索记在 [开发记录](docs/development.md)。
 
 ## 更新记录
+
+### 0.3.5
+
+- **适配 DSH 0.3 的客户端服务访问校验**：`uiSession.sessionStatus` 在 0.3 是一个独立的嵌套服务，读取未在 `inject` 里声明的服务属性会直接抛错，导致客户端插件启动失败、侧栏入口与浮层完全不出现。现在把它一并声明。
+- **浮层跟随侧栏滚动**：外层滚动会移动工作区但不改变尺寸（`ResizeObserver` 收不到通知），补一条侧栏内的捕获监听，避免工作区内容从浮层顶部露出来。
 
 ### 0.3.4
 
