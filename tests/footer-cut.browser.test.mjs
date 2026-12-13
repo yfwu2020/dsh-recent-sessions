@@ -42,17 +42,21 @@ test('footer content shares the sidebar material while covered by the float', { 
     })
   })
   const profile = mkdtempSync(join(tmpdir(), 'dsh-footer-test-'))
+  // `--disable-dev-shm-usage` keeps the renderer alive on runners with a small /dev/shm;
+  // the first-run flags skip profile setup work that delays the debugging endpoint.
   const chrome = spawn(chromePath, ['--headless=new', '--no-sandbox', '--disable-gpu',
+    '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
     `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, 'about:blank'], { stdio: 'ignore' })
   const exited = new Promise((resolve) => chrome.once('exit', resolve))
   let socket
   try {
     let tabs
-    for (let i = 0; i < 80; i++) {
+    // A cold CI runner can need tens of seconds before the HTTP endpoint answers.
+    for (let i = 0; i < 240; i++) {
       try {
         tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
         break
-      } catch { await new Promise((resolve) => setTimeout(resolve, 100)) }
+      } catch { await new Promise((resolve) => setTimeout(resolve, 125)) }
     }
     assert.ok(tabs, 'Chromium must start its debugging endpoint')
     socket = new WebSocket(tabs.find((tab) => tab.type === 'page').webSocketDebuggerUrl)
