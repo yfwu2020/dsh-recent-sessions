@@ -1644,6 +1644,30 @@ function sameGeometry(
 }
 
 /**
+ * 外层滚动会移动工作区，但不改变它的尺寸，ResizeObserver 因而不会通知。
+ * scroll 不冒泡，用捕获监听侧栏内的嵌套滚动；同一帧只重算一次。
+ * 浮层 portal 在侧栏之外，它自己的滚动不会触发这里。
+ */
+function watchSidebarScroll(trigger: HTMLElement | null, syncGeometry: () => void): () => void {
+  const sidebar = trigger?.closest<HTMLElement>(SIDEBAR_SEL)
+    ?? document.querySelector<HTMLElement>(SIDEBAR_SEL)
+  if (!sidebar) return () => {}
+  let frame = 0
+  const onScroll = () => {
+    if (frame) return
+    frame = window.requestAnimationFrame(() => {
+      frame = 0
+      syncGeometry()
+    })
+  }
+  sidebar.addEventListener('scroll', onScroll, { capture: true, passive: true })
+  return () => {
+    sidebar.removeEventListener('scroll', onScroll, true)
+    window.cancelAnimationFrame(frame)
+  }
+}
+
+/**
  * 实测对账：浮层**真的**贴在侧栏列上了吗？
  *
  * 为什么要这一步：锚点是「静默失败」的 —— 列上没有 `anchor-name`、名字被占、
@@ -2331,17 +2355,20 @@ function createPanel(ctx: ClientContext, config: PanelConfig) {
        * 后果：工作区裁切线（按 `bottom` 算）和浮层上沿（锚在入口行上）错开，
        * 症状就是"工作区某一行从浮层顶部的留白里露出来"，而且只有再去拖一次侧栏才恢复。
        *
-       * 入口行被顶动，必然是工作区浏览区的高度变了 → 所以补一条对浏览区的观察。
+       * 浏览区高度变化由下面的观察器处理；外层滚动造成的位置变化
+       * 不一定伴随尺寸变化，由 watchSidebarScroll 另行捕获。
        */
       const region = document.querySelector(REGION_SEL)
       if (observer && region) observer.observe(region)
       const footer = triggerRef.current?.closest(FOOTER_ACTIONS_SEL)
       if (observer && footer) observer.observe(footer)
       window.addEventListener('resize', syncGeometry)
+      const stopScroll = watchSidebarScroll(triggerRef.current, syncGeometry)
       return () => {
         window.cancelAnimationFrame(raf)
         observer?.disconnect()
         window.removeEventListener('resize', syncGeometry)
+        stopScroll()
       }
     }, [narrow, collapsed, items.length, anchored, syncGeometry])
 
@@ -3888,8 +3915,13 @@ function createPanel(ctx: ClientContext, config: PanelConfig) {
  * `slots` 是所有 UI 插件的硬依赖；`sessions`/`workspaces` 是会话与工作区快照的拥有者；
  * `uiSession` 是**状态**（运行中 / 等你回答 / 跑完未打开）的拥有者 —— 声明它，
  * apply 才会在它就绪之后跑，读状态源不会读到 undefined。
+ *
+ * ⚠️ `uiSession.sessionStatus` 是一个**独立的嵌套服务**（由 ui-session-status 以
+ * `super(ctx, 'uiSession.sessionStatus')` 注册）。DSH 0.3 起，ctx 代理对「未在 inject
+ * 里声明的服务属性」直接抛 `cannot get property "uiSession.sessionStatus" without
+ * inject`，于是整个客户端插件加载失败、面板完全不渲染。所以读它必须连名字一起声明。
  */
-export const inject = ['slots', 'sessions', 'workspaces', 'uiSession']
+export const inject = ['slots', 'sessions', 'workspaces', 'uiSession', 'uiSession.sessionStatus']
 
 export function apply(ctx: ClientContext): void {
   const config: PanelConfig = { ...DEFAULT_CONFIG }

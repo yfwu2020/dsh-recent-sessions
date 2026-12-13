@@ -23,7 +23,12 @@ test('footer content shares the sidebar material while covered by the float', { 
   assert.ok(controller, 'createFooterCut must clip footer content behind the float')
   const watcher = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'watchFooterCut')
   assert.ok(watcher, 'watchFooterCut must follow real transitions and restore styles on cleanup')
-  const code = ts.transpileModule(controller.getText(ast) + '\n' + watcher.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText
+  const geometryHelpers = ['watchSidebarScroll', 'measure', 'sameGeometry', 'setRegionCut', 'unmaskRegion'].map((name) => {
+    const node = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)
+    assert.ok(node, `${name} must keep workspace clipping aligned after sidebar scrolling`)
+    return node.getText(ast)
+  })
+  const code = ts.transpileModule([controller.getText(ast), watcher.getText(ast), ...geometryHelpers].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText
   const vars = {}
   for (const name of ['ANCHOR_TRIGGER', 'CLIP_BOTTOM_FADE', 'ANCHOR_COL', 'CLIP_HEADROOM', 'SLIDE_EASE', 'SLIDE_OVERSHOOT']) {
     vars[name] = vm.runInNewContext(source.match(new RegExp('const ' + name + ' = ([^\\n]+)'))[1])
@@ -94,7 +99,8 @@ test('footer content shares the sidebar material while covered by the float', { 
       <button class="dsh-rs__trigger">最近会话</button><div class="below"></div></div>
     <div class="dsh-rs__float-clip"><div class="dsh-rs__float" data-surface="none"></div></div>`
     await evaluate(`document.write(${JSON.stringify(html)}); document.documentElement.dataset.platform='darwin'`)
-    await evaluate(`const FOOTER_ACTIONS_SEL='[class*="footerActions"]'; const EXIT_SLACK_MS=80; ${code};
+    await evaluate(`const FOOTER_ACTIONS_SEL='[class*="footerActions"]'; const EXIT_SLACK_MS=80;
+      const SIDEBAR_SEL='[class*="_sidebarCol"]',REGION_SEL='[class*="_regionArea"]',MIN_HEIGHT=120,TOP_KEEP=24,SLIDE_EASE='linear'; ${code};
       window.cut=createFooterCut(); window.trigger=document.querySelector('.dsh-rs__trigger');
       window.clip=document.querySelector('.dsh-rs__float-clip'); window.float=document.querySelector('.dsh-rs__float');
       window.sync=()=>cut.sync(trigger,clip,float); window.footer=trigger.closest(FOOTER_ACTIONS_SEL)`)
@@ -187,6 +193,63 @@ test('footer content shares the sidebar material while covered by the float', { 
       assert.equal(await evaluate('oldFooter.getAttribute("style")'), original)
       await evaluate('cut.sync(null,clip,float)')
       assert.equal(await evaluate('footer.style.maskImage'), '')
+    })
+
+    await t.test('outer sidebar scrolling updates the cut without a resize', async () => {
+      await evaluate(`document.body.innerHTML=\`<div class="host_sidebarCol" style="position:absolute;left:0;top:0;width:300px;height:430px">
+        <div id="outer-scroll" style="height:350px;overflow:auto;scrollbar-width:none">
+          <div style="height:150px"></div><div class="host_regionArea" style="height:500px">
+            <div id="inner-scroll" style="height:500px;overflow:auto;scrollbar-width:none">\`+
+              Array.from({length:40},(_,i)=>'<div class="source-row" style="height:25px;line-height:25px;background:#d95">Workspace '+i+'</div>').join('')+\`
+            </div></div></div><button class="dsh-rs__trigger" style="position:absolute;top:350px">最近会话</button></div>
+          <div class="dsh-rs__float-clip" style="top:200px"><div class="dsh-rs__float" data-surface="none"></div></div>\`;
+        trigger=document.querySelector('.dsh-rs__trigger');float=document.querySelector('.dsh-rs__float');
+        window.region=document.querySelector(REGION_SEL);window.outerScroll=document.querySelector('#outer-scroll');
+        outerScroll.scrollTop=100;window.geometry=null;window.geometrySyncs=0;window.resizeCallbacks=0;
+        window.syncGeometry=()=>{geometrySyncs++;const next=measure(trigger);if(sameGeometry(geometry,next,true))return;
+          geometry=next;setRegionCut(window.innerHeight-next.bottom-150-next.regionTop,false,false,{inMs:0,outMs:0})};
+        syncGeometry();window.resizeObserver=new ResizeObserver(()=>resizeCallbacks++);resizeObserver.observe(region);
+        window.stopSidebarScroll=watchSidebarScroll(trigger,syncGeometry)`)
+      await screenshot()
+      await evaluate('geometrySyncs=0;resizeCallbacks=0;outerScroll.scrollTop=50')
+      const masked = await screenshot()
+      assert.equal(await evaluate('region.getBoundingClientRect().height'), 500)
+      assert.equal(await evaluate('resizeCallbacks'), 0)
+      assert.equal(await evaluate('geometrySyncs'), 1, 'a captured nested scroll must schedule one geometry update')
+      assert.equal(await evaluate(`region.getBoundingClientRect().top+parseFloat(region.style.maskSize.split(' ')[1])`), 200)
+      await evaluate(`window.covered=[...document.querySelectorAll('.source-row')].filter(e=>{
+        const r=e.getBoundingClientRect(),p=float.getBoundingClientRect();return r.top>=p.top&&r.bottom<=p.bottom});
+        covered.forEach(e=>e.style.visibility='hidden')`)
+      assert.deepEqual(await screenshot(), masked, 'workspace rows behind the transparent float must stay absent after scrolling')
+      await evaluate(`covered.forEach(e=>e.style.visibility='')`)
+    })
+
+    await t.test('inner scrolling keeps clipping aligned and portal scrolling does not remeasure the sidebar', async () => {
+      await evaluate(`geometrySyncs=0;document.querySelector('#inner-scroll').scrollTop=50`)
+      const masked = await screenshot()
+      assert.equal(await evaluate('geometrySyncs'), 1)
+      assert.equal(await evaluate('geometry.regionTop'), 100)
+      await evaluate(`window.covered=[...document.querySelectorAll('.source-row')].filter(e=>{
+        const r=e.getBoundingClientRect(),p=float.getBoundingClientRect();return r.top>=p.top&&r.bottom<=p.bottom});
+        covered.forEach(e=>e.style.visibility='hidden')`)
+      assert.deepEqual(await screenshot(), masked)
+      await evaluate(`covered.forEach(e=>e.style.visibility='');geometrySyncs=0;float.dispatchEvent(new Event('scroll'))`)
+      await screenshot()
+      assert.equal(await evaluate('geometrySyncs'), 0)
+    })
+
+    await t.test('scroll bursts share one frame and cleanup cancels pending updates', async () => {
+      await evaluate(`geometrySyncs=0;for(let i=0;i<5;i++)outerScroll.dispatchEvent(new Event('scroll'))`)
+      await screenshot()
+      assert.equal(await evaluate('geometrySyncs'), 1)
+      await evaluate(`geometrySyncs=0;outerScroll.dispatchEvent(new Event('scroll'));stopSidebarScroll();unmaskRegion()`)
+      await screenshot()
+      assert.equal(await evaluate('geometrySyncs'), 0)
+      assert.equal(await evaluate('region.style.maskImage'), '')
+      await evaluate(`outerScroll.scrollTop=0`)
+      await screenshot()
+      assert.equal(await evaluate('geometrySyncs'), 0, 'cleanup must also remove the capture listener')
+      await evaluate('resizeObserver.disconnect()')
     })
   } finally {
     socket?.close()
