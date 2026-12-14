@@ -43,10 +43,10 @@
 github:yfwu2020/dsh-recent-sessions
 
 # 或固定版本
-github:yfwu2020/dsh-recent-sessions#v0.3.5
+github:yfwu2020/dsh-recent-sessions#v0.3.6
 
 # 或直接给安装包地址（从 Releases 下载）
-https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.3.5/yfwu2020-dsh-recent-sessions-0.3.5.tgz
+https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.3.6/yfwu2020-dsh-recent-sessions-0.3.6.tgz
 ```
 
 也可以用 npm 包名：
@@ -92,6 +92,10 @@ bash scripts/build.sh   # host tsc → lib/ + client tsdown → lib/client.js
 实现思路、踩过的坑和排错线索记在 [开发记录](docs/development.md)。
 
 ## 更新记录
+
+### 0.3.6
+
+- 修复「最近会话」与侧栏底部的模型更新等账号通知重叠、通知关闭按钮被遮挡的问题。通知出现或高度变化时，面板会自动让出空间。关闭通知后，面板恢复原来的位置和高度，侧栏透明背景保持不变。
 
 ### 0.3.5
 
