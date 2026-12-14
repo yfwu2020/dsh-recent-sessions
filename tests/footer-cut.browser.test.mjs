@@ -27,9 +27,9 @@ test('footer content shares the sidebar material while covered by the float', { 
   assert.ok(controller, 'createFooterCut must clip footer content behind the float')
   const watcher = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'watchFooterCut')
   assert.ok(watcher, 'watchFooterCut must follow real transitions and restore styles on cleanup')
-  const geometryHelpers = ['watchSidebarScroll', 'measure', 'sameGeometry', 'setRegionCut', 'unmaskRegion'].map((name) => {
+  const geometryHelpers = ['observeSidebarSize', 'watchSidebarScroll', 'measure', 'sameGeometry', 'setRegionCut', 'unmaskRegion'].map((name) => {
     const node = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)
-    assert.ok(node, `${name} must keep workspace clipping aligned after sidebar scrolling`)
+    assert.ok(node, `${name} must keep workspace clipping aligned`)
     return node.getText(ast)
   })
   const code = ts.transpileModule([controller.getText(ast), watcher.getText(ast), ...geometryHelpers].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText
@@ -260,6 +260,66 @@ test('footer content shares the sidebar material while covered by the float', { 
       await screenshot()
       assert.equal(await evaluate('geometrySyncs'), 0, 'cleanup must also remove the capture listener')
       await evaluate('resizeObserver.disconnect()')
+    })
+
+    await t.test('account notifications reserve space, stay clickable and release space on dismissal', async () => {
+      // DSH nests its zero-height notification row in settings, outside footerActions.
+      // Keep regionArea at a constant height so only the whole footer reports a resize.
+      await evaluate(`document.body.innerHTML=\`<style>
+        .test_sidebarCol { width:300px;height:480px;display:flex;flex-direction:column }
+        .viewport { flex:1;min-height:0;overflow:hidden }
+        .test_regionArea { height:500px }
+        .test_footArea { flex:none;display:flex;flex-direction:column }
+        .test_footerActions { display:flex }
+        .test_noticeRow { position:relative;height:0 }
+        .test_notice { position:absolute;inset-inline:0;bottom:0;z-index:1 }
+        .stack { position:relative }
+        .test_card[data-front="false"] { position:absolute;inset:0;transform:translateY(-4px) }
+        .test_card { position:relative;height:128px;background:#444 }
+        .test_card button { position:absolute;right:6px;top:6px }
+      </style><div class="test_sidebarCol">
+        <div class="viewport"><div class="test_regionArea"></div></div>
+        <div class="test_footArea">
+          <div class="test_footerActions"><button class="dsh-rs__trigger">最近会话</button></div>
+          <div class="test_settingsArea"><div class="test_noticeRow"><div class="test_notice">
+            <div class="stack"></div></div></div><div style="height:50px">账号</div></div>
+        </div></div>
+        <div class="dsh-rs__float-clip" style="top:auto"><div class="dsh-rs__float" data-surface="none"></div></div>\`;
+        trigger=document.querySelector('.dsh-rs__trigger');clip=document.querySelector('.dsh-rs__float-clip');
+        float=clip.firstElementChild;window.stack=document.querySelector('.stack');
+        window.updatePanel=()=>{
+          const g=measure(trigger),h=Math.min(268,g.maxHeight);
+          clip.style.bottom=g.bottom+'px';clip.style.height=float.style.height=h+'px';
+          setRegionCut(innerHeight-g.bottom-h-g.regionTop,false,false,{inMs:0,outMs:0})
+        };
+        window.panelBounds=()=>[trigger.getBoundingClientRect().top,float.getBoundingClientRect().bottom,
+          float.getBoundingClientRect().height,parseFloat(document.querySelector(REGION_SEL).style.maskSize.split(' ')[1])];
+        updatePanel();window.sizeObserver=observeSidebarSize(trigger,updatePanel)`)
+      await screenshot()
+      const initial = await evaluate('panelBounds()')
+      assert.deepEqual(initial, [400, 400, 268, 132])
+      await evaluate(`stack.innerHTML='<aside class="test_card" data-front="true"><button>×</button>模型已更新</aside>';
+        window.card=stack.firstElementChild;card.firstElementChild.onclick=()=>card.remove()`)
+      await screenshot()
+      assert.deepEqual(await evaluate('panelBounds()'), [272, 272, 268, 4])
+      assert.equal(await evaluate('card.getBoundingClientRect().top>=trigger.getBoundingClientRect().bottom'), true)
+      await evaluate(`window.backCard=document.createElement('aside');backCard.className='test_card';
+        backCard.dataset.front='false';stack.append(backCard)`)
+      await screenshot()
+      assert.equal(await evaluate('backCard.getBoundingClientRect().top>=trigger.getBoundingClientRect().bottom'), true)
+      await evaluate(`backCard.remove();trigger.className='dsh-rs__titlebar';card.style.height='180px'`)
+      await screenshot()
+      assert.deepEqual(await evaluate('panelBounds()'), [220, 220, 220, 0])
+      const point = await evaluate(`(()=>{const r=card.firstElementChild.getBoundingClientRect();
+        return {x:r.left+r.width/2,y:r.top+r.height/2}})()`)
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+      }
+      await screenshot()
+      assert.equal(await evaluate('stack.childElementCount'), 0, 'the close button must receive clicks')
+      assert.deepEqual(await evaluate('panelBounds()'), initial)
+      await evaluate('sizeObserver.disconnect();stack.append(card);trigger.remove()')
+      assert.equal(await evaluate('document.querySelector(".test_noticeRow").offsetHeight'), 0, 'restore host behavior without our entry')
     })
   } finally {
     socket?.close()
