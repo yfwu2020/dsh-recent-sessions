@@ -8,6 +8,29 @@
 
 ---
 
+## 会话行拖拽（与工作区列表同一协议）
+
+- **宿主协议**：官方工作区会话行在 `dragstart` 里 `dataTransfer.setData('application/x-dsh-session', sessionId)`；
+  宿主既有插件在 `document` 上监听 `dragstart` 并读取这个类型：
+  - `ui-reference`：给可引用的会话输入框显示「引用此对话」落点，`drop` 时往草稿 `addReferences`；
+  - `ui-subagent`：给右侧栏的停靠 pane（或将要展开的右侧区域）显示「在侧边栏打开」落点，
+    `drop` 时 `sidebarRight.openResource(sessionChatAddress(id), …)` 打开侧边会话。
+  所以本插件不直接调用这两个插件的内部 api，只负责发出**同一份拖拽数据** —— 宿主升级落点交互时这里自动跟上。
+- **只写哪一种载荷**：工作区里可重排的会话行还会写 `text/plain` 并 `effectAllowed = 'copyMove'`；
+  最近会话列表不参与重排，照官方**不可重排**的会话行：只写 `application/x-dsh-session`，
+  `effectAllowed = 'copy'`，不写纯文本（避免会话 ID 被拖进任意文本框）。
+- **哪些行可拖**：`!row.blank`，与官方行一致；空白「新会话」不可拖。归档视图的行不接拖拽（官方归档行同样不可拖）。
+- **行内结构**：`draggable` / `onDragStart` / `onDragEnd` 放在 `.dsh-rs__row`（整行容器）上，
+  子按钮仍可正常点击；可拖行加 `user-select: none`。数据在 React 的 `onDragStart` 写入，
+  宿主 `document` 监听在冒泡阶段随后读取（已由 `tests/session-drag.browser.test.mjs` 的真实指针拖拽验证）。
+- **拖拽预览**：用官方 `useRowDragPreview` 的同款做法 —— 克隆当前行到屏幕外
+  `.dsh-rs__drag-preview`（衬侧栏底色、`inert`、`aria-hidden`、去掉 `data-session-id` 和 `data-menu`、
+  子控件 `tabIndex=-1`、复制 `--dsh-rs-align`），再 `setDragImage`，偏移取指针在行内的位置；
+  `dragend` 或组件卸载时清掉克隆体。克隆体不是 React 子树，不参与渲染。
+- **验证**：`node --test tests/session-drag.browser.test.mjs`（`npm test` 会一起跑）。
+  用真实 `lib/client.js` + React 18 UMD 在无头 Chrome 里渲染面板，监听官方协议，
+  覆盖合成拖拽事件、真实指针拖拽、输入框 / 右侧栏两个落点、空白行不可拖与预览清理。
+
 ## 0.3.0 · 行操作与已归档抽屉
 
 - **行操作**：行从 `<button>` 拆成「容器 + 整行跳转按钮 + 操作组」。操作组默认

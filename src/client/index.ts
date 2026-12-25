@@ -146,6 +146,85 @@ interface PanelRow {
   pinned: boolean
   /** 该状态给读屏的文案。 */
   stateLabel: string
+  /** 空白会话（还没有首条消息）：和官方工作区行一样不参与拖拽。 */
+  blank: boolean
+}
+
+/**
+ * 官方会话行拖拽的数据类型（ui-workspace 的 SessionDragType）。
+ *
+ * 工作区列表的会话行在 dragstart 里写入会话 ID，宿主既有插件在 document 级监听：
+ *   · ui-reference：拖到会话输入框，在草稿里插入一条会话引用（「引用此对话」）
+ *   · ui-subagent：拖到右侧栏，把会话作为侧边会话打开（「在侧边栏打开」）
+ * 最近会话列表不参与重排，所以和官方不可重排的会话行一样：只写这一种类型、
+ * 不写 text/plain（避免会话 ID 被当成普通文本拖进任意输入框），effectAllowed 为 copy。
+ */
+const SESSION_DRAG_TYPE = 'application/x-dsh-session'
+
+/** 把一次会话拖拽写入官方协议的数据载荷。 */
+function writeSessionDrag(transfer: DataTransfer, sessionId: string): void {
+  transfer.effectAllowed = 'copy'
+  transfer.setData(SESSION_DRAG_TYPE, sessionId)
+}
+
+interface RowDragPreview {
+  start: (event: React.DragEvent<HTMLElement>) => void
+  clear: () => void
+}
+
+/**
+ * 原生行拖拽预览：把会话行克隆到屏幕外再交给 `setDragImage`。
+ *
+ * 做法与官方工作区会话行一致（ui-primitives 的 useRowDragPreview）：预留在侧栏底色上，
+ * 免得原生半透明截图把圆角外的透明像素涂成白色；克隆体留在 body 直到 dragend。
+ * 它不是 React 渲染的一部分，只是拖拽期间的一次性 DOM，所以用普通工厂管理。
+ */
+function createRowDragPreview(): RowDragPreview {
+  let image: HTMLDivElement | null = null
+  const clear = (): void => {
+    image?.remove()
+    image = null
+  }
+  return {
+    clear,
+    start(event) {
+      clear()
+      const row = event.currentTarget
+      const rect = row.getBoundingClientRect()
+      const style = getComputedStyle(row)
+      const copy = row.cloneNode(true) as HTMLElement
+      // 预览只供眼睛看：别让克隆体混进按 data-session-id 查行的逻辑，也别把
+      // 行菜单打开时的操作组带进截图。
+      copy.removeAttribute('data-session-id')
+      copy.removeAttribute('data-menu')
+      copy.tabIndex = -1
+      for (const control of Array.from(copy.querySelectorAll<HTMLElement>(
+        'button, a[href], input, select, textarea, [tabindex], [contenteditable]',
+      ))) control.tabIndex = -1
+      copy.style.color = style.color
+      const wrapper = row.ownerDocument.createElement('div')
+      wrapper.className = 'dsh-rs__drag-preview'
+      wrapper.inert = true
+      wrapper.setAttribute('aria-hidden', 'true')
+      // 行左侧的缩进跟着浮层上的 --dsh-rs-align 走；克隆体离开浮层后不再继承它。
+      wrapper.style.setProperty('--dsh-rs-align', style.getPropertyValue('--dsh-rs-align'))
+      Object.assign(wrapper.style, {
+        left: `${-rect.width}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        font: style.font,
+      })
+      wrapper.append(copy)
+      row.ownerDocument.body.append(wrapper)
+      image = wrapper
+      try {
+        event.dataTransfer.setDragImage(wrapper, event.clientX - rect.left, event.clientY - rect.top)
+      } catch (_error) {
+        // 某些浏览器可能拒绝自定义预览图：清掉克隆体，保留原生拖拽。
+        clear()
+      }
+    },
+  }
 }
 
 /**
@@ -839,6 +918,24 @@ body.dsh-rs-dragging * { cursor: ns-resize !important; }
 .dsh-rs__row[data-menu="true"] { background: var(--dsw-alias-interactive-bg-hover, rgb(0 0 0 / .05)); }
 .dsh-rs__row[aria-current="true"] {
   background: color-mix(in srgb, var(--dsw-alias-interactive-bg-active, rgb(0 0 0 / .07)) 68%, transparent);
+}
+/* 可拖拽的最近会话行：和官方行一样禁止选中文字，免得选字盖过拖拽手势。 */
+.dsh-rs__row[draggable="true"] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* 原生拖拽预览的屏幕外宿主（与官方工作区行的 dragPreview 同一做法）。 */
+.dsh-rs__drag-preview {
+  position: fixed;
+  top: 0;
+  pointer-events: none;
+  background: var(--dsw-specific-sidebar-fill, #f7f8fa);
+}
+.dsh-rs__drag-preview > :first-child {
+  box-sizing: border-box;
+  margin: 0;
+  width: 100%;
+  height: 100%;
 }
 .dsh-rs__go {
   flex: 1 1 auto;
@@ -2068,6 +2165,7 @@ function createRowsStore(ctx: ClientContext, config: PanelConfig) {
           state,
           stateLabel,
           pinned: pinned.has(id),
+          blank: summary.blank === true,
         }
       })
 
@@ -2287,6 +2385,9 @@ function createPanel(ctx: ClientContext, config: PanelConfig) {
     const floatRef = React.useRef<HTMLDivElement | null>(null)
     const listRef = React.useRef<HTMLDivElement | null>(null)
     const dragRef = React.useRef<{ startY: number; startHeight: number; max: number } | null>(null)
+    /** 行拖拽预览（原生 setDragImage）：拖拽结束后清掉临时克隆体，卸载时也清一次。 */
+    const rowDragPreview = React.useMemo(() => createRowDragPreview(), [])
+    React.useEffect(() => () => rowDragPreview.clear(), [rowDragPreview])
 
     // ── 行操作 / 菜单 / 移除 / 已归档抽屉 ─────────────────────────────
     const [removed, setRemoved] = React.useState<Map<string, number>>(() => readRemoved())
@@ -3386,6 +3487,16 @@ function createPanel(ctx: ClientContext, config: PanelConfig) {
         'data-state': row.state,
         'data-menu': menu && menu.rowId === row.id ? 'true' : undefined,
         'aria-current': row.current ? 'true' : undefined,
+        // 和工作区列表的会话行同一条规则：空白会话不可拖拽；归档行只在归档视图
+        // 渲染，那边不接拖拽（官方归档行同样不可拖）。
+        draggable: !row.blank,
+        onDragStart: row.blank
+          ? undefined
+          : (event: React.DragEvent<HTMLElement>) => {
+              writeSessionDrag(event.dataTransfer, row.id)
+              rowDragPreview.start(event)
+            },
+        onDragEnd: row.blank ? undefined : () => rowDragPreview.clear(),
       },
       h(
         'button',
