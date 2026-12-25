@@ -45,10 +45,10 @@
 github:yfwu2020/dsh-recent-sessions
 
 # 或固定版本
-github:yfwu2020/dsh-recent-sessions#v0.3.6
+github:yfwu2020/dsh-recent-sessions#v0.4.0
 
 # 或直接给安装包地址（从 Releases 下载）
-https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.3.6/yfwu2020-dsh-recent-sessions-0.3.6.tgz
+https://github.com/yfwu2020/dsh-recent-sessions/releases/download/v0.4.0/yfwu2020-dsh-recent-sessions-0.4.0.tgz
 ```
 
 也可以用 npm 包名：
@@ -94,6 +94,12 @@ bash scripts/build.sh   # host tsc → lib/ + client tsdown → lib/client.js
 实现思路、踩过的坑和排错线索记在 [开发记录](docs/development.md)。
 
 ## 更新记录
+
+### 0.4.0
+
+- **最近会话行可拖拽**：和工作区列表同一套原生拖拽协议 —— 拖到会话输入框，在草稿里插入「引用此对话」的会话引用；拖到右侧栏，把会话作为侧边会话打开（「在侧边栏打开」）。
+- 沿用工作区会话行的行预览与 `copy` 拖拽效果；空白「新会话」和已归档行不参与拖拽。
+- 新增基于真实构建产物与真实指针拖拽的浏览器回归测试，覆盖输入框 / 右侧栏两个落点、空白行禁用和预览清理。
 
 ### 0.3.6
 
